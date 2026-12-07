@@ -599,7 +599,7 @@ with_login(Creds, Servers, Opts, Fun, RetriesLeft) ->
                                  {error, invalidCredentials} ->
                                      ?L1("bind returned \"invalid credentials\": ~ts",
                                          [scrub_dn(UserDN, env(log))]),
-                                     {refused, UserDN, []};
+                                     invalid_credentials_refused(UserDN);
                                  {error, ldap_closed} ->
                                      purge_connection(Creds, Servers, Opts),
                                      with_login(Creds, Servers, Opts, Fun, RetriesLeft - 1);
@@ -920,6 +920,9 @@ dn_lookup(Username, LDAP) ->
         {error, _} = E ->
             exit(E)
     end.
+
+invalid_credentials_refused(UserDN) ->
+    {refused, "LDAP bind failed with invalid credentials for DN '~ts'", [UserDN]}.
 
 fill_user_dn_pattern(Username) ->
     ADArgs = rabbit_auth_backend_ldap_util:get_active_directory_args(Username),
