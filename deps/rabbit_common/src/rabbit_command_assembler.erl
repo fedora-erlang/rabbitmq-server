@@ -9,7 +9,7 @@
 -include("rabbit_framing.hrl").
 -include("rabbit.hrl").
 
--export([analyze_frame/3, init/1, process/2]).
+-export([analyze_frame/3, init/1, process/2, process/3]).
 
 %%----------------------------------------------------------------------------
 
@@ -35,7 +35,8 @@
 -type state() ::
         {'method',         protocol()} |
         {'content_header', method(), class_id(), protocol()} |
-        {'content_body',   method(), body_size(), content(), protocol()}.
+        {'content_body',   method(), body_size(), content(), protocol()} |
+        {'content_body_over_limit', method(), body_size(), protocol()}.
 
 -spec analyze_frame(frame_type(), binary(), protocol()) ->
           frame() | 'heartbeat' | 'error'.
@@ -45,6 +46,12 @@
           {ok, state()} |
           {ok, method(), state()} |
           {ok, method(), content(), state()} |
+          {error, rabbit_types:amqp_error()}.
+-spec process(frame(), state(), body_size()) ->
+          {ok, state()} |
+          {ok, method(), state()} |
+          {ok, method(), content(), state()} |
+          {too_large, method(), body_size(), state()} |
           {error, rabbit_types:amqp_error()}.
 
 %%--------------------------------------------------------------------
@@ -123,7 +130,32 @@ process({content_body, _FragmentBin},
               rabbit_misc:method_record_type(Method))};
 process(_Frame, {content_body, Method, _RemainingSize, _Content, _Protocol}) ->
     unexpected_frame("expected content body, "
+                     "got non content body frame instead", [], Method);
+process({content_body, FragmentBin},
+        {content_body_over_limit, Method, RemainingSize, Protocol})
+  when byte_size(FragmentBin) =< RemainingSize ->
+    case RemainingSize - byte_size(FragmentBin) of
+        0  -> {ok, {method, Protocol}};
+        Sz -> {ok, {content_body_over_limit, Method, Sz, Protocol}}
+    end;
+process({content_body, _FragmentBin},
+        {content_body_over_limit, Method, _RemainingSize, _Protocol}) ->
+    {error, rabbit_misc:amqp_error(
+              frame_error,
+              "content body frame exceeds remaining content size",
+              [],
+              rabbit_misc:method_record_type(Method))};
+process(_Frame, {content_body_over_limit, Method, _RemainingSize, _Protocol}) ->
+    unexpected_frame("expected content body, "
                      "got non content body frame instead", [], Method).
+
+process({content_header, ClassId, 0, BodySize, _PropertiesBin},
+        {content_header, Method, ClassId, Protocol}, MaxBodySize)
+  when BodySize > MaxBodySize andalso BodySize =< ?MAX_MSG_SIZE ->
+    {too_large, Method, BodySize,
+     {content_body_over_limit, Method, BodySize, Protocol}};
+process(Frame, State, _MaxBodySize) ->
+    process(Frame, State).
 
 %%--------------------------------------------------------------------
 
